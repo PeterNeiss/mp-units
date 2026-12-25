@@ -63,6 +63,7 @@ add_library(
     prime_test.cpp
     quantity_point_test.cpp
     quantity_spec_test.cpp
+    range_in_type_test.cpp
     ratio_test.cpp
     reference_test.cpp
     si_test.cpp

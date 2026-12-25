@@ -35,6 +35,7 @@
 #ifdef MP_UNITS_IMPORT_STD
 import std;
 #else
+#include <compare>
 #include <concepts>
 #include <limits>
 #include <type_traits>
@@ -109,6 +110,26 @@ template<Quantity V>
     return std::type_identity<typename V::rep>{};
 }
 
+// A value whose type states its range converts exactly to any unit, so it is compared with the number of the
+// bound in the unit of the bound, and the bound needn't lie in the range of the type.
+template<typename V, typename Bound>
+concept ComparableInUnitOfBound =
+  is_positive_canonical_unit_mag<Bound::unit> && requires(const V& value, const Bound& bound) {
+    value.numerical_value_in(Bound::unit) <=> bound.numerical_value_ref_in(Bound::unit);
+  };
+
+template<Quantity V, typename B>
+  requires RangeInType<typename V::rep>
+[[nodiscard]] constexpr auto order_to_bound(const V& value, const B& bound)
+{
+  if constexpr (std::same_as<B, zero_quantity_t>)
+    return value.numerical_value_ref_in(V::unit) <=> representation_range_traits<typename V::rep>::template constant<0>;
+  else {
+    using bound_type = bound_value_t<B>;
+    return value.numerical_value_in(bound_type::unit) <=> bound_value(bound).numerical_value_ref_in(bound_type::unit);
+  }
+}
+
 // True iff a policy bound converts into the type of the checked value V without changing its value,
 // tested by converting it back. The check compares in V, so a bound that V can't hold would be compared
 // after rounding, such as an `int` bound of 16'777'217 m in a `float` V. For a
@@ -120,6 +141,8 @@ template<Quantity V, typename B>
 {
   if constexpr (std::same_as<B, zero_quantity_t>)
     return true;
+  else if constexpr (RangeInType<typename V::rep>)
+    return ComparableInUnitOfBound<V, bound_value_t<B>>;
   else {
     using rep = typename decltype(exactness_rep<V>())::type;
     using bound_type = bound_value_t<B>;
@@ -164,7 +187,12 @@ template<Quantity V, typename B>
 template<Quantity V, typename B>
 [[nodiscard]] constexpr bool above_lower_bound(const V& v, const B& bound)
 {
-  if constexpr (is_exclusive_bound<B>)
+  if constexpr (RangeInType<typename V::rep>) {
+    if constexpr (is_exclusive_bound<B>)
+      return std::is_gt(order_to_bound(v, bound));
+    else
+      return std::is_gteq(order_to_bound(v, bound));
+  } else if constexpr (is_exclusive_bound<B>)
     return v > bound_in<V>(bound);
   else
     return v >= bound_in<V>(bound);
@@ -173,7 +201,12 @@ template<Quantity V, typename B>
 template<Quantity V, typename B>
 [[nodiscard]] constexpr bool below_upper_bound(const V& v, const B& bound)
 {
-  if constexpr (is_exclusive_bound<B>)
+  if constexpr (RangeInType<typename V::rep>) {
+    if constexpr (is_exclusive_bound<B>)
+      return std::is_lt(order_to_bound(v, bound));
+    else
+      return std::is_lteq(order_to_bound(v, bound));
+  } else if constexpr (is_exclusive_bound<B>)
     return v < bound_in<V>(bound);
   else
     return v <= bound_in<V>(bound);

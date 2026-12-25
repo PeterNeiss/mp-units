@@ -51,6 +51,7 @@ target_sources(
                 include/mp-units/integrations/blaze.h
                 include/mp-units/integrations/eigen.h
                 include/mp-units/integrations/glm.h
+                include/mp-units/integrations/libq.h
 )
 set_target_properties(mp-units-integrations PROPERTIES EXPORT_NAME integrations)
 add_library(mp-units::integrations ALIAS mp-units-integrations)

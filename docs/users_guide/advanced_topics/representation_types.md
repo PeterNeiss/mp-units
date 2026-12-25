@@ -735,6 +735,39 @@ struct mp_units::representation_values<my_custom_type<T>> {
 
 ---
 
+#### `representation_range_traits<Rep>` { #representation_range_traits }
+
+A specializable class template for a type that states the range of its values in its type,
+such as a `bounded<0, 500>`:
+
+```cpp
+// snippet-template: none (pseudo-code: specialization for the placeholder template `bounded`, never declared)
+template<std::intmax_t Min, std::intmax_t Max>
+struct mp_units::representation_range_traits<bounded<Min, Max>> {
+  template<std::intmax_t Value>
+  static constexpr auto constant = bounded<Value, Value>{Value};
+};
+```
+
+**Default behavior:** Empty. A quantity keeps its representation type in every unit.
+
+**When to specialize:** If the operators of your type return a type with another range. It
+also provides [`operator*(T, UnitMagnitude)`](#unit-magnitude-aware-scaling). Then:
+
+- `quantity<km, bounded<0, 500>>` in metres is a `quantity<m, bounded<0, 500'000>>`, so the
+  conversion can't overflow and needs no check
+- a conversion is implicit if the scaled type converts implicitly to the destination, and
+  doesn't exist if it isn't constructible from the scaled type
+- each operand of `+`, `-`, `%`, and of a comparison is scaled in a type of its own, and the
+  operator of the representation type gives the type of the result
+- the offset between two point origins is added as a `constant`, so it shifts the range
+- the type doesn't need a division by itself, which may have no result if the range holds zero
+- `floor()`, `ceil()`, and `round()` aren't offered, as they step by `one()`
+- a clamping or wrapping policy of an origin applies to points measured from that origin, but
+  not to those of an origin defined relative to it
+
+---
+
 #### `constraint_violation_handler<Rep>` { #constraint-violation-handler }
 
 [`constraint_violation_handler`][mp_units::constraint_violation_handler] is a
@@ -1151,6 +1184,10 @@ used **directly** as vector/tensor representations. The
 how-to guide is the single home for the shipped-plugin list, the recipe for adapting a
 library that has no plugin, and the caveats (expression templates, the unsupported Armadillo
 `operator==`, and the V2 vector-operation result-type limitation).
+
+`<mp-units/integrations/libq.h>` does the same for the numbers of
+[libq](https://github.com/PeterNeiss/libq), which state their range and their step in their
+type (see [`representation_range_traits`](#representation_range_traits)).
 
 
 ## See Also

@@ -50,6 +50,7 @@ import std;
 // Public customization points in this file:
 //   - treat_as_floating_point<Rep>
 //   - representation_values<Rep>
+//   - representation_range_traits<Rep>
 //   - constraint_violation_handler<Rep>
 //   - quantity_like_traits<T>
 //   - quantity_point_like_traits<T>
@@ -757,6 +758,49 @@ struct representation_values {
     return Rep(1);
   }
 };
+
+/**
+ * Customization point: a representation type that states the range of its values in its type
+ *
+ * A number such as `bounded<0, 500>` knows at compile time which values it can hold, so its
+ * operators return another type: the sum of two of them is a `bounded<0, 1000>`, and the value
+ * times 1000 is a `bounded<0, 500000>`. Such a type opts in with a specialization that provides
+ * `constant<Value>`, an integer known at compile time as a value of the same family of types:
+ *
+ * @code{.cpp}
+ * template<std::intmax_t Min, std::intmax_t Max>
+ * class bounded;  // an integer in [Min, Max], with `operator*(bounded, UnitMagnitude)`
+ *
+ * template<std::intmax_t Min, std::intmax_t Max>
+ * struct mp_units::representation_range_traits<bounded<Min, Max>> {
+ *   template<std::intmax_t Value>
+ *   static constexpr auto constant = bounded<Value, Value>{Value};
+ * };
+ * @endcode
+ *
+ * It also provides `operator*(T, UnitMagnitude)`. The framework then
+ *
+ * - takes the representation type of a quantity in another unit from that operator, so a conversion
+ *   can't overflow, and is implicit when the scaled type converts implicitly to the destination,
+ * - brings each operand of `+`, `-`, `%` and of a comparison to the common unit in a type of its own,
+ *   and takes the type of the result from the operator of the representation type,
+ * - adds the offset between two point origins as a `constant`,
+ * - doesn't ask the type to be divisible by itself, as a range that holds zero may have no quotient.
+ *
+ * The type has to be comparable with a plain number for a point whose origin has bounds, as the number of
+ * such a bound is one.
+ *
+ * @tparam Rep a representation type
+ */
+template<typename Rep>
+struct representation_range_traits {};
+
+namespace detail {
+
+template<typename Rep>
+concept RangeInType = requires { representation_range_traits<Rep>::template constant<0>; };
+
+}  // namespace detail
 
 /**
  * The former name of @ref representation_values

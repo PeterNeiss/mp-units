@@ -48,10 +48,50 @@ namespace mp_units {
 
 namespace detail {
 
+// The representation type of a value of type `Rep` in the unit `FromU` after a conversion to `ToU`. It is
+// another type only for one that states its range in its type (see `representation_range_traits`), and
+// there is none when such a type can't be scaled by the factor, an irrational one for example.
+template<typename Rep, auto FromU, auto ToU>
+[[nodiscard]] consteval auto scaled_representation()
+{
+  if constexpr (!RangeInType<Rep>)
+    return std::type_identity<Rep>{};
+  else if constexpr (mp_units::utility::equivalent(FromU, ToU))
+    return std::type_identity<Rep>{};
+  else {
+    constexpr UnitMagnitude auto factor =
+      mp_units::detail::get_canonical_unit(FromU).mag / mp_units::detail::get_canonical_unit(ToU).mag;
+    if constexpr (requires(const Rep& value) { value * factor; })
+      return std::type_identity<std::remove_cvref_t<decltype(std::declval<const Rep&>() * factor)>>{};
+  }
+}
+
+template<typename Rep, auto FromU, auto ToU>
+using scaled_representation_t = typename decltype(detail::scaled_representation<Rep, FromU, ToU>())::type;
+
+// `ToRep` can hold a value of type `FromRep` in the unit `FromU` after its conversion to `ToU`. A change of
+// unit into a type that states its range in its type starts from such a type, as any other one doesn't
+// tell which values the scaled number can have.
+template<typename ToRep, typename FromRep, auto FromU, auto ToU>
+concept ConstructibleFromScaled =
+  (RangeInType<FromRep> || !RangeInType<ToRep> || mp_units::utility::equivalent(FromU, ToU)) &&
+  std::constructible_from<ToRep, scaled_representation_t<FromRep, FromU, ToU>>;
+
+// The same for a point, whose type also follows the offset between the two origins
+template<typename ToQP, typename QP>
+concept ConstructibleFromScaledPoint =
+  (!RangeInType<typename QP::rep> &&
+   (!RangeInType<typename ToQP::rep> || mp_units::utility::equivalent(QP::unit, ToQP::unit)) &&
+   std::constructible_from<typename ToQP::rep, typename QP::rep>) ||
+  (RangeInType<typename QP::rep> && requires(const QP& qp) {
+    requires ConstructibleFromScaled<typename ToQP::rep, typename decltype(qp - ToQP::point_origin)::rep,
+                                     decltype(qp - ToQP::point_origin)::unit, ToQP::unit>;
+  });
+
 template<typename Rep, Unit UFrom, Unit UTo>
 [[nodiscard]] consteval bool scaling_overflows_non_zero_values(UFrom, UTo)
 {
-  if constexpr (std::is_same_v<UFrom, UTo> || treat_as_floating_point<Rep>)
+  if constexpr (std::is_same_v<UFrom, UTo> || treat_as_floating_point<Rep> || RangeInType<Rep>)
     return false;
   else if constexpr (std::totally_ordered_with<Rep, std::uintmax_t> &&
                      requires(Rep v) { representation_values<Rep>::max(); }) {
@@ -105,8 +145,9 @@ consteval auto scaling_factor_applicable_message()
 
 template<auto FromU, auto ToU, typename Rep>
 concept ScalingFactorApplicable MP_UNITS_EXPLAIN(scaling_factor_applicable_message) =
-  std::convertible_to<Rep, value_type_t<Rep>> || FromU == ToU || !integer_wrapper_without_element<Rep, Rep> ||
-  is_rational(mp_units::detail::get_canonical_unit(FromU).mag / mp_units::detail::get_canonical_unit(ToU).mag);
+  requires { typename scaled_representation_t<Rep, FromU, ToU>; } &&
+  (std::convertible_to<Rep, value_type_t<Rep>> || FromU == ToU || !integer_wrapper_without_element<Rep, Rep> ||
+   is_rational(mp_units::detail::get_canonical_unit(FromU).mag / mp_units::detail::get_canonical_unit(ToU).mag));
 
 template<auto FromU, auto ToU, typename Rep>
 concept ExplicitlyCastable = UnitConvertibleTo<MP_UNITS_NTTP_HACK(decltype(FromU)), ToU> &&
@@ -304,6 +345,16 @@ template<Unit auto FromUnit, typename FromRep, Unit auto ToUnit, typename ToRep>
 constexpr bool implicitly_scalable =
   treat_as_floating_point<ToRep> || (!treat_as_floating_point<FromRep> && is_integral_scaling(FromUnit, ToUnit));
 
+// The scaled value has a type of its own, and the conversion of that type to `ToRep` decides.
+template<Unit auto FromUnit, detail::RangeInType FromRep, Unit auto ToUnit, typename ToRep>
+constexpr bool implicitly_scalable<FromUnit, FromRep, ToUnit, ToRep> =
+  requires { requires std::convertible_to<detail::scaled_representation_t<FromRep, FromUnit, ToUnit>, ToRep>; };
+
+// Only a type of that kind tells which values the scaled number can have.
+template<Unit auto FromUnit, typename FromRep, Unit auto ToUnit, detail::RangeInType ToRep>
+  requires(!detail::RangeInType<FromRep>)
+constexpr bool implicitly_scalable<FromUnit, FromRep, ToUnit, ToRep> = mp_units::utility::equivalent(FromUnit, ToUnit);
+
 /**
  * Converts a quantity to the unit `ToU`, accepting a loss of precision
  *
@@ -332,7 +383,8 @@ template<auto ToU, typename FwdQ, detail::RoundingPolicy Policy = truncated_t, Q
            detail::ValidRoundingPolicyFor<Policy, typename Q::rep, typename Q::rep>
 [[nodiscard]] constexpr Quantity auto value_cast(FwdQ&& q, Policy = Policy{})
 {
-  return detail::sudo_cast<quantity<detail::make_reference(Q::quantity_spec, ToU), typename Q::rep>,
+  return detail::sudo_cast<quantity<detail::make_reference(Q::quantity_spec, ToU),
+                                    detail::scaled_representation_t<typename Q::rep, Q::unit, ToU>>,
                            detail::rounding_mode_of<Policy>>(std::forward<FwdQ>(q));
 }
 
@@ -409,7 +461,8 @@ template<typename ToRep, typename FwdQ, detail::RoundingPolicy Policy = truncate
 template<Unit auto ToU, typename ToRep, typename FwdQ, detail::RoundingPolicy Policy = truncated_t,
          Quantity Q = std::remove_cvref_t<FwdQ>>
   requires UnitOf<MP_UNITS_NTTP_HACK(decltype(ToU)), Q::quantity_spec> && RepresentationOf<ToRep, Q::quantity_spec> &&
-           std::constructible_from<ToRep, typename Q::rep> && detail::UnitChangeCastable<Q::unit, ToU, ToRep> &&
+           detail::ConstructibleFromScaled<ToRep, typename Q::rep, Q::unit, ToU> &&
+           detail::UnitChangeCastable<Q::unit, ToU, ToRep> &&
            detail::ValidRoundingPolicyFor<Policy, typename Q::rep, ToRep>
 [[nodiscard]] constexpr Quantity auto value_cast(FwdQ&& q, Policy = Policy{})
 {
@@ -437,7 +490,8 @@ template<Unit auto ToU, typename ToRep, typename FwdQ, detail::RoundingPolicy Po
 template<typename ToRep, Unit auto ToU, typename FwdQ, detail::RoundingPolicy Policy = truncated_t,
          Quantity Q = std::remove_cvref_t<FwdQ>>
   requires UnitOf<MP_UNITS_NTTP_HACK(decltype(ToU)), Q::quantity_spec> && RepresentationOf<ToRep, Q::quantity_spec> &&
-           std::constructible_from<ToRep, typename Q::rep> && detail::UnitChangeCastable<Q::unit, ToU, ToRep> &&
+           detail::ConstructibleFromScaled<ToRep, typename Q::rep, Q::unit, ToU> &&
+           detail::UnitChangeCastable<Q::unit, ToU, ToRep> &&
            detail::ValidRoundingPolicyFor<Policy, typename Q::rep, ToRep>
 [[nodiscard]] constexpr Quantity auto value_cast(FwdQ&& q, Policy policy = Policy{})
 {
@@ -472,7 +526,7 @@ template<Quantity ToQ, typename FwdQ, detail::RoundingPolicy Policy = truncated_
          Quantity Q = std::remove_cvref_t<FwdQ>>
   requires detail::ValueCastKeepsQuantitySpec<Q::quantity_spec, ToQ::quantity_spec> &&
            UnitOf<decltype(ToQ::unit), Q::quantity_spec> &&
-           std::constructible_from<typename ToQ::rep, typename Q::rep> &&
+           detail::ConstructibleFromScaled<typename ToQ::rep, typename Q::rep, Q::unit, ToQ::unit> &&
            detail::UnitChangeCastable<Q::unit, ToQ::unit, typename ToQ::rep> &&
            detail::ValidRoundingPolicyFor<Policy, typename Q::rep, typename ToQ::rep>
 [[nodiscard]] constexpr Quantity auto value_cast(FwdQ&& q, Policy = Policy{})
@@ -574,7 +628,8 @@ template<typename ToRep, typename FwdQP, detail::RoundingPolicy Policy = truncat
 template<Unit auto ToU, typename ToRep, typename FwdQP, detail::RoundingPolicy Policy = truncated_t,
          QuantityPoint QP = std::remove_cvref_t<FwdQP>>
   requires UnitOf<MP_UNITS_NTTP_HACK(decltype(ToU)), QP::quantity_spec> && RepresentationOf<ToRep, QP::quantity_spec> &&
-           std::constructible_from<ToRep, typename QP::rep> && detail::UnitChangeCastable<QP::unit, ToU, ToRep> &&
+           detail::ConstructibleFromScaled<ToRep, typename QP::rep, QP::unit, ToU> &&
+           detail::UnitChangeCastable<QP::unit, ToU, ToRep> &&
            detail::ValidRoundingPolicyFor<Policy, typename QP::rep, ToRep>
 [[nodiscard]] constexpr QuantityPoint auto value_cast(FwdQP&& qp, Policy policy = Policy{})
 {
@@ -603,7 +658,8 @@ template<Unit auto ToU, typename ToRep, typename FwdQP, detail::RoundingPolicy P
 template<typename ToRep, Unit auto ToU, typename FwdQP, detail::RoundingPolicy Policy = truncated_t,
          QuantityPoint QP = std::remove_cvref_t<FwdQP>>
   requires UnitOf<MP_UNITS_NTTP_HACK(decltype(ToU)), QP::quantity_spec> && RepresentationOf<ToRep, QP::quantity_spec> &&
-           std::constructible_from<ToRep, typename QP::rep> && detail::UnitChangeCastable<QP::unit, ToU, ToRep> &&
+           detail::ConstructibleFromScaled<ToRep, typename QP::rep, QP::unit, ToU> &&
+           detail::UnitChangeCastable<QP::unit, ToU, ToRep> &&
            detail::ValidRoundingPolicyFor<Policy, typename QP::rep, ToRep>
 [[nodiscard]] constexpr QuantityPoint auto value_cast(FwdQP&& qp, Policy policy = Policy{})
 {
@@ -638,7 +694,7 @@ template<Quantity ToQ, typename FwdQP, detail::RoundingPolicy Policy = truncated
          QuantityPoint QP = std::remove_cvref_t<FwdQP>>
   requires detail::ValueCastKeepsQuantitySpec<QP::quantity_spec, ToQ::quantity_spec> &&
            UnitOf<decltype(ToQ::unit), QP::quantity_spec> &&
-           std::constructible_from<typename ToQ::rep, typename QP::rep> &&
+           detail::ConstructibleFromScaled<typename ToQ::rep, typename QP::rep, QP::unit, ToQ::unit> &&
            detail::UnitChangeCastable<QP::unit, ToQ::unit, typename ToQ::rep> &&
            detail::ValidRoundingPolicyFor<Policy, typename QP::rep, typename ToQ::rep>
 [[nodiscard]] constexpr QuantityPoint auto value_cast(FwdQP&& qp, Policy policy = Policy{})
@@ -689,7 +745,7 @@ template<QuantityPoint ToQP, typename FwdQP, detail::RoundingPolicy Policy = tru
          QuantityPoint QP = std::remove_cvref_t<FwdQP>>
   requires(ToQP::quantity_spec == QP::quantity_spec) && UnitOf<decltype(ToQP::unit), QP::quantity_spec> &&
           (detail::same_absolute_point_origins(ToQP::point_origin, QP::point_origin)) &&
-          std::constructible_from<typename ToQP::rep, typename QP::rep> &&
+          detail::ConstructibleFromScaledPoint<ToQP, QP> &&
           detail::UnitChangeCastable<QP::unit, ToQP::unit, typename ToQP::rep> &&
           detail::ValidRoundingPolicyFor<Policy, typename QP::rep, typename ToQP::rep>
 [[nodiscard]] constexpr QuantityPoint auto value_cast(FwdQP&& qp, Policy = Policy{})

@@ -137,7 +137,7 @@ consteval auto non_truncating_scaling_message()
 
 template<auto FromUnit, auto ToUnit, typename Rep>
 concept NonTruncatingScaling MP_UNITS_EXPLAIN(non_truncating_scaling_message) =
-  mp_units::implicitly_scalable<FromUnit, Rep, ToUnit, Rep>;
+  mp_units::implicitly_scalable<FromUnit, Rep, ToUnit, scaled_representation_t<Rep, FromUnit, ToUnit>>;
 
 template<auto FromUnit, auto ToUnit, typename Rep>
 concept ImplicitScaling = UnitChangeCastable<FromUnit, ToUnit, Rep> && NonTruncatingScaling<FromUnit, ToUnit, Rep>;
@@ -170,7 +170,8 @@ template<typename QTo, typename QFrom>
 concept QuantityConstructibleFrom =
   Quantity<QTo> && Quantity<QFrom> &&
   mp_units::utility::explicitly_convertible(QFrom::quantity_spec, QTo::quantity_spec) &&
-  RepConstructibleFrom<typename QTo::rep, typename QFrom::rep> &&
+  ConstructibleFromScaled<typename QTo::rep, typename QFrom::rep, QFrom::unit, QTo::unit> &&
+  NonTruncatingRepConstruction<typename QTo::rep, typename QFrom::rep> &&
   ImplicitConversion<QFrom::unit, typename QFrom::rep, QTo::unit, typename QTo::rep>;
 
 template<typename T, typename Rep>
@@ -290,10 +291,34 @@ concept QuantitiesOfTheSameKind =
 template<auto R1, auto R2>
 concept HaveCommonReference = requires { mp_units::detail::find_common_reference(R1, R2); };
 
+// The representation type of `Q` in the unit that a binary operation on `Q1` and `Q2` is performed in
+template<Quantity Q, Quantity Q1, Quantity Q2>
+using common_unit_representation_t =
+  scaled_representation_t<typename Q::rep, Q::unit,
+                          get_unit(mp_units::detail::find_common_reference(Q1::reference, Q2::reference))>;
+
 template<typename Func, Quantity Q1, Quantity Q2>
 using common_quantity_for =
   quantity<mp_units::detail::find_common_reference(Q1::reference, Q2::reference),
-           representation_canonical_type_t<std::invoke_result_t<Func, typename Q1::rep, typename Q2::rep>>>;
+           representation_canonical_type_t<std::invoke_result_t<Func, common_unit_representation_t<Q1, Q1, Q2>,
+                                                                common_unit_representation_t<Q2, Q1, Q2>>>>;
+
+// The type that the operand `Q` of a binary operation with the common quantity type `Common` is converted
+// to. An operand that states its range in its type keeps a type of its own, as the range of the result may
+// not hold the operand: `[0, 10] - [5, 6]` is in `[-6, 5]`.
+template<typename Common, Quantity Q>
+struct common_operand {
+  using type = Common;
+};
+
+template<typename Common, Quantity Q>
+  requires RangeInType<typename Q::rep>
+struct common_operand<Common, Q> {
+  using type = quantity<Common::reference, scaled_representation_t<typename Q::rep, Q::unit, Common::unit>>;
+};
+
+template<typename Common, Quantity Q>
+using common_operand_t = common_operand<Common, Q>::type;
 
 // Brings an operand of a binary operation to the operation's common quantity type `Common`. An operand
 // that already has the representation type of `Common` and can be read in its unit (which needs an
@@ -304,10 +329,11 @@ using common_quantity_for =
 template<typename Common, auto R, typename Rep>
 [[nodiscard]] constexpr decltype(auto) to_common_quantity(const quantity<R, Rep>& q)
 {
-  if constexpr (std::is_same_v<Rep, typename Common::rep> && requires { q.numerical_value_ref_in(Common::unit); })
+  using operand = common_operand_t<Common, quantity<R, Rep>>;
+  if constexpr (std::is_same_v<Rep, typename operand::rep> && requires { q.numerical_value_ref_in(Common::unit); })
     return (q);
   else
-    return Common(q);
+    return operand(q);
 }
 
 template<typename Rep, Unit U1, Unit U2>
@@ -325,11 +351,9 @@ concept CommonlyInvocableQuantities =
   QuantitiesOfTheSameKind<Q1, Q2> && HaveCommonReference<Q1::reference, Q2::reference> &&
   InvocableQuantities<Func, Q1, Q2,
                       mp_units::detail::find_common_quantity_spec(Q1::quantity_spec, Q2::quantity_spec)> &&
-  std::convertible_to<Q1, common_quantity_for<Func, Q1, Q2>> &&
-  std::convertible_to<Q2, common_quantity_for<Func, Q1, Q2>> &&
-  !overflows_non_zero_common_values<
-    representation_canonical_type_t<std::invoke_result_t<Func, typename Q1::rep, typename Q2::rep>>>(Q1::unit,
-                                                                                                     Q2::unit);
+  std::convertible_to<Q1, common_operand_t<common_quantity_for<Func, Q1, Q2>, Q1>> &&
+  std::convertible_to<Q2, common_operand_t<common_quantity_for<Func, Q1, Q2>, Q2>> &&
+  !overflows_non_zero_common_values<typename common_quantity_for<Func, Q1, Q2>::rep>(Q1::unit, Q2::unit);
 
 // Returns true if the unit ratio between Q1 and Q2, when scaled to the common unit, fits within
 // ct_rep, so that any value of ct_rep scaled by it fits within the double-width integer type the
@@ -408,7 +432,7 @@ template<typename Q1, typename Q2, typename Cmp>
     return cmp(ct_lhs.numerical_value_ref_in(ct::unit), ct_rhs.numerical_value_ref_in(ct::unit));
     MP_UNITS_DIAGNOSTIC_POP
   };
-  if constexpr (!treat_as_floating_point<ct_rep> && sizeof(ct_rep) < sizeof(int128_t)) {
+  if constexpr (!RangeInType<ct_rep> && !treat_as_floating_point<ct_rep> && sizeof(ct_rep) < sizeof(int128_t)) {
     // widen to a double-width integer so the unit-ratio scaling can't overflow
     using wide_t = double_width_int_for_t<ct_rep>;
     if constexpr (!overflows_non_zero_common_values<wide_t>(Q1::unit, Q2::unit)) {
@@ -461,6 +485,26 @@ template<typename Q1, typename Q2, typename Cmp>
 
 template<typename T>
 using quantity_like_type = quantity<quantity_like_traits<T>::reference, typename quantity_like_traits<T>::rep>;
+
+// The precondition of a division. A type that states its range in its type has a quotient only when that
+// range doesn't hold zero, so there is nothing left to check, and it may have no zero to compare against.
+template<auto R, typename Rep>
+[[nodiscard]] constexpr bool is_non_zero_divisor(const quantity<R, Rep>& q)
+{
+  if constexpr (RangeInType<Rep>)
+    return true;
+  else
+    return q != mp_units::zero;
+}
+
+template<typename Value>
+[[nodiscard]] constexpr bool is_non_zero_divisor(const Value& val)
+{
+  if constexpr (RangeInType<Value>)
+    return true;
+  else
+    return val != representation_values<Value>::zero();
+}
 
 // Hidden-friend interface for `quantity`. Provides heterogeneous binary and comparison
 // operators between any two `quantity<R1, Rep1>` and `quantity<R2, Rep2>` specializations
@@ -524,7 +568,7 @@ struct quantity_iface {
             CommonlyInvocableQuantities<std::modulus<>, quantity<R1, Rep1>, quantity<R2, Rep2>>
   [[nodiscard]] friend constexpr Quantity auto operator%(const quantity<R1, Rep1>& lhs, const quantity<R2, Rep2>& rhs)
   {
-    MP_UNITS_PRECONDITION_DEBUG(rhs != mp_units::zero);
+    MP_UNITS_PRECONDITION_DEBUG(detail::is_non_zero_divisor(rhs));
     using ret = common_quantity_for<std::modulus<>, quantity<R1, Rep1>, quantity<R2, Rep2>>;
     const auto& ret_lhs = to_common_quantity<ret>(lhs);
     const auto& ret_rhs = to_common_quantity<ret>(rhs);
@@ -581,7 +625,7 @@ struct quantity_iface {
     requires InvocableQuantities<std::divides<>, quantity<R1, Rep1>, quantity<R2, Rep2>>
   [[nodiscard]] friend constexpr Quantity auto operator/(const quantity<R1, Rep1>& lhs, const quantity<R2, Rep2>& rhs)
   {
-    MP_UNITS_PRECONDITION_DEBUG(rhs != mp_units::zero);
+    MP_UNITS_PRECONDITION_DEBUG(detail::is_non_zero_divisor(rhs));
     // NOLINTNEXTLINE(clang-analyzer-core.DivideZero) - a zero divisor violates the precondition above
     return quantity{lhs.numerical_value_ref_in(get_unit(R1)) / rhs.numerical_value_ref_in(get_unit(R2)), R1 / R2};
   }
@@ -592,7 +636,7 @@ struct quantity_iface {
   [[nodiscard]] friend constexpr QuantityOf<get_quantity_spec(R1)> auto operator/(const quantity<R1, Rep1>& q,
                                                                                   const Value& val)
   {
-    MP_UNITS_PRECONDITION_DEBUG(val != representation_values<Value>::zero());
+    MP_UNITS_PRECONDITION_DEBUG(detail::is_non_zero_divisor(val));
     return quantity{q.numerical_value_ref_in(get_unit(R1)) / val, R1};
   }
 
@@ -601,7 +645,7 @@ struct quantity_iface {
             ScalableResultOf<get_quantity_spec(one / R1), std::divides<>, const Value&, Rep1>
   [[nodiscard]] friend constexpr Quantity auto operator/(const Value& val, const quantity<R1, Rep1>& q)
   {
-    MP_UNITS_PRECONDITION_DEBUG(q != mp_units::zero);
+    MP_UNITS_PRECONDITION_DEBUG(detail::is_non_zero_divisor(q));
     return quantity{
       val / q.numerical_value_ref_in(get_unit(R1)),
       scaled_reference<one / R1,
@@ -1044,10 +1088,10 @@ public:
     requires detail::QuantityConstructibleFrom<quantity, quantity<R2, Rep2>> &&
              (!mp_units::utility::equivalent(unit, get_unit(R2)))
   // NOLINTNEXTLINE(google-explicit-constructor, hicpp-explicit-conversions)
-  [[nodiscard]] constexpr explicit(!std::convertible_to<Rep2, rep> ||
-                                   !mp_units::utility::implicitly_convertible(get_quantity_spec(R2), quantity_spec) ||
-                                   !mp_units::implicitly_scalable<get_unit(R2), Rep2, unit, rep>)
-    quantity(const quantity<R2, Rep2>& q) :
+  [[nodiscard]] constexpr explicit(
+    !std::convertible_to<detail::scaled_representation_t<Rep2, get_unit(R2), unit>, rep> ||
+    !mp_units::utility::implicitly_convertible(get_quantity_spec(R2), quantity_spec) ||
+    !mp_units::implicitly_scalable<get_unit(R2), Rep2, unit, rep>) quantity(const quantity<R2, Rep2>& q) :
       quantity(detail::sudo_cast<quantity>(q))
   {
   }
@@ -1073,7 +1117,8 @@ public:
     requires detail::ImplicitScaling<unit, ToU{}, rep>
   [[nodiscard]] constexpr QuantityOf<quantity_spec> auto in(ToU) const
   {
-    return detail::sudo_cast<quantity<detail::make_reference(quantity_spec, ToU{}), Rep>>(*this);
+    return detail::sudo_cast<
+      quantity<detail::make_reference(quantity_spec, ToU{}), detail::scaled_representation_t<rep, unit, ToU{}>>>(*this);
   }
 
   template<RepresentationOf<quantity_spec> ToRep>
@@ -1084,7 +1129,8 @@ public:
   }
 
   template<RepresentationOf<quantity_spec> ToRep, UnitOf<quantity_spec> ToU>
-    requires detail::RepConstructibleFrom<ToRep, rep> && detail::ImplicitUnitChange<unit, rep, ToU{}, ToRep>
+    requires detail::ConstructibleFromScaled<ToRep, rep, unit, ToU{}> &&
+             detail::NonTruncatingRepConstruction<ToRep, rep> && detail::ImplicitUnitChange<unit, rep, ToU{}, ToRep>
   [[nodiscard]] constexpr QuantityOf<quantity_spec> auto in(ToU) const
   {
     return detail::sudo_cast<quantity<detail::make_reference(quantity_spec, ToU{}), ToRep>>(*this);
@@ -1105,8 +1151,8 @@ public:
   }
 
   template<RepresentationOf<quantity_spec> ToRep, UnitOf<quantity_spec> ToU, detail::RoundingPolicy Policy>
-    requires std::constructible_from<ToRep, rep> && detail::UnitChangeCastable<unit, ToU{}, ToRep> &&
-             detail::ValidRoundingPolicyFor<Policy, rep, ToRep>
+    requires detail::ConstructibleFromScaled<ToRep, rep, unit, ToU{}> &&
+             detail::UnitChangeCastable<unit, ToU{}, ToRep> && detail::ValidRoundingPolicyFor<Policy, rep, ToRep>
   [[nodiscard]] constexpr QuantityOf<quantity_spec> auto in(ToU, Policy policy) const
   {
     return value_cast<ToU{}, ToRep>(*this, policy);
@@ -1226,14 +1272,15 @@ public:
   // Not `noexcept`, unlike the overloads above: converting to `ToRep` may throw, as a checked
   // representation does on overflow.
   template<RepresentationOf<quantity_spec> ToRep, UnitOf<quantity_spec> U>
-    requires detail::RepConstructibleFrom<ToRep, rep> && detail::ImplicitUnitChange<unit, rep, U{}, ToRep>
+    requires detail::ConstructibleFromScaled<ToRep, rep, unit, U{}> &&
+             detail::NonTruncatingRepConstruction<ToRep, rep> && detail::ImplicitUnitChange<unit, rep, U{}, ToRep>
   [[nodiscard]] constexpr RepresentationOf<quantity_spec> auto numerical_value_in(U) const
   {
     return in<ToRep>(U{}).numerical_value_is_an_implementation_detail_;
   }
 
   template<RepresentationOf<quantity_spec> ToRep, UnitOf<quantity_spec> U, detail::RoundingPolicy Policy>
-    requires std::constructible_from<ToRep, rep> && detail::UnitChangeCastable<unit, U{}, ToRep> &&
+    requires detail::ConstructibleFromScaled<ToRep, rep, unit, U{}> && detail::UnitChangeCastable<unit, U{}, ToRep> &&
              detail::ValidRoundingPolicyFor<Policy, rep, ToRep>
   [[nodiscard]] constexpr RepresentationOf<quantity_spec> auto numerical_value_in(U, Policy policy) const
   {
@@ -1326,7 +1373,8 @@ public:
   // compound assignment operators
   template<auto R2, typename Rep2>
     requires(mp_units::utility::implicitly_convertible(get_quantity_spec(R2), quantity_spec)) &&
-            detail::ImplicitConversion<get_unit(R2), Rep2, unit, rep> && requires(rep& a, const Rep2 b) {
+            detail::ImplicitConversion<get_unit(R2), Rep2, unit, rep> &&
+            requires(rep& a, const detail::scaled_representation_t<Rep2, get_unit(R2), unit> b) {
               { a += b } -> std::same_as<rep&>;
             }
   constexpr quantity& operator+=(const quantity<R2, Rep2>& other) &
@@ -1344,7 +1392,8 @@ public:
 
   template<auto R2, typename Rep2>
     requires(mp_units::utility::implicitly_convertible(get_quantity_spec(R2), quantity_spec)) &&
-            detail::ImplicitConversion<get_unit(R2), Rep2, unit, rep> && requires(rep& a, const Rep2 b) {
+            detail::ImplicitConversion<get_unit(R2), Rep2, unit, rep> &&
+            requires(rep& a, const detail::scaled_representation_t<Rep2, get_unit(R2), unit> b) {
               { a -= b } -> std::same_as<rep&>;
             }
   constexpr quantity& operator-=(const quantity<R2, Rep2>& other) &
@@ -1363,12 +1412,13 @@ public:
   template<auto R2, typename Rep2>
     requires(!treat_as_floating_point<rep>) &&
             (mp_units::utility::implicitly_convertible(get_quantity_spec(R2), quantity_spec)) &&
-            detail::ImplicitConversion<get_unit(R2), Rep2, unit, rep> && requires(rep& a, const Rep2 b) {
+            detail::ImplicitConversion<get_unit(R2), Rep2, unit, rep> &&
+            requires(rep& a, const detail::scaled_representation_t<Rep2, get_unit(R2), unit> b) {
               { a %= b } -> std::same_as<rep&>;
             }
   constexpr quantity& operator%=(const quantity<R2, Rep2>& other) &
   {
-    MP_UNITS_PRECONDITION_DEBUG(other != mp_units::zero);
+    MP_UNITS_PRECONDITION_DEBUG(detail::is_non_zero_divisor(other));
     if constexpr (mp_units::utility::equivalent(unit, get_unit(R2)))
       numerical_value_is_an_implementation_detail_ %= other.numerical_value_is_an_implementation_detail_;
     else
@@ -1401,7 +1451,7 @@ public:
     }
   constexpr quantity& operator/=(const Value& val) &
   {
-    MP_UNITS_PRECONDITION_DEBUG(val != representation_values<Value>::zero());
+    MP_UNITS_PRECONDITION_DEBUG(detail::is_non_zero_divisor(val));
     numerical_value_is_an_implementation_detail_ /= val;
     return *this;
   }
@@ -1474,6 +1524,12 @@ struct common_quantity_type {
   using type = quantity<R, Rep>;
 };
 
+// The common type of the representation types of two quantities, each in the common unit
+template<auto R1, typename Rep1, auto R2, typename Rep2>
+using common_representation_t =
+  std::common_type_t<common_unit_representation_t<quantity<R1, Rep1>, quantity<R1, Rep1>, quantity<R2, Rep2>>,
+                     common_unit_representation_t<quantity<R2, Rep2>, quantity<R1, Rep1>, quantity<R2, Rep2>>>;
+
 }  // namespace detail
 
 }  // namespace mp_units
@@ -1493,15 +1549,16 @@ struct std::tuple_element<Idx, mp_units::quantity<R, Rep>> {
 template<auto R1, typename Rep1, auto R2, typename Rep2>
   requires requires {
     { mp_units::detail::find_common_reference(R1, R2) } -> mp_units::Reference;
-    typename std::common_type_t<Rep1, Rep2>;
-    requires(
-      !mp_units::detail::overflows_non_zero_common_values<std::common_type_t<Rep1, Rep2>>(get_unit(R1), get_unit(R2)));
-    requires mp_units::RepresentationOf<std::common_type_t<Rep1, Rep2>,
+    typename mp_units::detail::common_representation_t<R1, Rep1, R2, Rep2>;
+    requires(!mp_units::detail::overflows_non_zero_common_values<
+             mp_units::detail::common_representation_t<R1, Rep1, R2, Rep2>>(get_unit(R1), get_unit(R2)));
+    requires mp_units::RepresentationOf<mp_units::detail::common_representation_t<R1, Rep1, R2, Rep2>,
                                         mp_units::detail::find_common_quantity_spec(get_quantity_spec(R1),
                                                                                     get_quantity_spec(R2))>;
   }
 struct std::common_type<mp_units::quantity<R1, Rep1>, mp_units::quantity<R2, Rep2>> :
-    mp_units::detail::common_quantity_type<mp_units::detail::find_common_reference(R1, R2), Rep1, Rep2> {};
+    mp_units::detail::common_quantity_type<mp_units::detail::find_common_reference(R1, R2), Rep1, Rep2,
+                                           mp_units::detail::common_representation_t<R1, Rep1, R2, Rep2>> {};
 
 template<auto R, typename Rep, mp_units::RepresentationOf<get_quantity_spec(R)> Value>
   requires(get_unit(R) == mp_units::one) && requires { typename mp_units::quantity<R, std::common_type_t<Rep, Value>>; }

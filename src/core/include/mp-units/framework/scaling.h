@@ -702,10 +702,17 @@ template<typename To, rounding_mode Mode, UnitMagnitude M, typename From>
   requires UnitMagnitudeScalable<From>
 [[nodiscard]] constexpr auto scale_impl(M m, const From& value)
 {
-  if constexpr (!std::is_same_v<From, To> && requires(const To& converted) {
-                  static_cast<To>(value);
-                  converted * m;
-                }) {
+  if constexpr (RangeInType<From> && requires { static_cast<To>(value * m); }) {
+    // The type of the product states the range of the scaled value, so the value is scaled first and
+    // converted to the destination afterwards, which then holds it or doesn't accept it.
+    static_assert(Mode == rounding_mode::truncated,
+                  "Rounding policies are not supported for representation types providing "
+                  "a custom operator*(T, UnitMagnitude) scaling");
+    return static_cast<To>(value * m);
+  } else if constexpr (!std::is_same_v<From, To> && requires(const To& converted) {
+                         static_cast<To>(value);
+                         converted * m;
+                       }) {
     // The destination type scales itself, so the value is converted first: a factor that carries
     // an uncertainty reaches a type that can hold it even when the source can't.
     static_assert(Mode == rounding_mode::truncated,

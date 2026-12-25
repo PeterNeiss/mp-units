@@ -114,3 +114,14 @@ add_executable(linear_algebra_test-cartesian linear_algebra_test.cpp)
 target_compile_definitions(linear_algebra_test-cartesian PRIVATE MP_UNITS_LA_USE_CARTESIAN)
 target_link_libraries(linear_algebra_test-cartesian PRIVATE mp-units::mp-units Catch2::Catch2WithMain)
 catch_discover_tests(linear_algebra_test-cartesian)
+
+# libq needs C++26 with static reflection, and its target brings the compiler flags for it. The integration is
+# a header only, so the test is built when the package is found.
+find_package(libq QUIET)
+if(TARGET libq::libq)
+    add_executable(libq_test libq_test.cpp)
+    target_link_libraries(libq_test PRIVATE mp-units::mp-units mp-units::integrations libq::libq Catch2::Catch2WithMain)
+    catch_discover_tests(libq_test)
+else()
+    message(STATUS "Skipping the libq integration test (libq not found)")
+endif()

@@ -181,7 +181,8 @@ template<QuantityPoint ToQP, rounding_mode Mode = rounding_mode::truncated, type
   requires(mp_units::utility::castable(FromQP::quantity_spec, ToQP::quantity_spec)) &&
           (detail::same_absolute_point_origins(ToQP::point_origin, FromQP::point_origin)) &&
           ((mp_units::utility::equivalent(FromQP::unit, ToQP::unit) &&
-            std::constructible_from<typename ToQP::rep, typename FromQP::rep>) ||
+            // the offset gives a type that states its range another range, which the conversion below checks
+            (RangeInType<typename FromQP::rep> || std::constructible_from<typename ToQP::rep, typename FromQP::rep>)) ||
            (!mp_units::utility::equivalent(FromQP::unit, ToQP::unit)))
 [[nodiscard]] constexpr QuantityPoint auto sudo_cast(FwdFromQP&& qp)
 {
@@ -190,6 +191,12 @@ template<QuantityPoint ToQP, rounding_mode Mode = rounding_mode::truncated, type
     // Same origin: delegate entirely to the quantity sudo_cast — no offset arithmetic needed.
     return quantity_point{
       sudo_cast<typename ToQP::quantity_type, Mode>(std::forward<FwdFromQP>(qp).delta_from(FromQP::point_origin)),
+      ToQP::point_origin};
+  } else if constexpr (RangeInType<typename FromQP::rep>) {
+    // The type of the value follows the offset and the scaling, so the point is measured from the new
+    // origin exactly, and only the conversion to the destination may restrict it.
+    return quantity_point{
+      sudo_cast<typename ToQP::quantity_type, Mode>(std::forward<FwdFromQP>(qp) - ToQP::point_origin),
       ToQP::point_origin};
   } else if constexpr (treat_as_floating_point<maybe_common_type<typename FromQP::rep, typename ToQP::rep>>) {
     // A floating-point intermediate. The rounding policy applies once, when it is converted to the

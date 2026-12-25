@@ -100,6 +100,11 @@ concept PowerByMultiplication =
   (ratio{Num, Den}.num > 0 ||
    requires(const Rep& value) { static_cast<Rep>(representation_values<Rep>::one() / value); });
 
+// A number that rounding moves by one. A type that states its range in its type holds a fraction exactly, and
+// the number moved by one is of another type, so its own rounding functions apply to it instead.
+template<typename Rep>
+concept MovableByOne = (!RangeInType<Rep>) && requires { representation_values<Rep>::one(); };
+
 }  // namespace mp_units::detail
 
 MP_UNITS_EXPORT
@@ -765,7 +770,7 @@ template<Unit auto To, auto R, typename Rep>
                                               || requires(Rep v) { std::floor(v); }
 #endif
                                               )) ||
-            (!treat_as_floating_point<Rep> && requires { representation_values<Rep>::one(); }))
+            (!treat_as_floating_point<Rep> && detail::MovableByOne<Rep>))
 {
   const quantity res = q.in(To, truncated);
   if constexpr (treat_as_floating_point<Rep>) {
@@ -817,7 +822,7 @@ template<Unit auto To, auto R, auto PO, typename Rep>
                                               || requires(Rep v) { std::floor(v); }
 #endif
                                               )) ||
-            (!treat_as_floating_point<Rep> && requires { representation_values<Rep>::one(); }))
+            (!treat_as_floating_point<Rep> && detail::MovableByOne<Rep>))
 {
   const quantity_point res = qp.in(To, truncated);
   if constexpr (treat_as_floating_point<Rep>) {
@@ -881,7 +886,7 @@ template<Unit auto To, auto R, typename Rep>
                                               || requires(Rep v) { std::ceil(v); }
 #endif
                                               )) ||
-            (!treat_as_floating_point<Rep> && requires { representation_values<Rep>::one(); }))
+            (!treat_as_floating_point<Rep> && detail::MovableByOne<Rep>))
 {
   const quantity res = q.in(To, truncated);
   if constexpr (treat_as_floating_point<Rep>) {
@@ -933,7 +938,7 @@ template<Unit auto To, auto R, auto PO, typename Rep>
                                               || requires(Rep v) { std::ceil(v); }
 #endif
                                               )) ||
-            (!treat_as_floating_point<Rep> && requires { representation_values<Rep>::one(); }))
+            (!treat_as_floating_point<Rep> && detail::MovableByOne<Rep>))
 {
   const quantity_point res = qp.in(To, truncated);
   if constexpr (treat_as_floating_point<Rep>) {
@@ -991,7 +996,7 @@ template<Unit auto To, auto R, typename Rep>
 [[nodiscard]] constexpr quantity<detail::clone_reference_with<To>(R), Rep> round(const quantity<R, Rep>& q)
   requires UnitOf<MP_UNITS_NTTP_HACK(decltype(To)), get_quantity_spec(R)> && requires {
     mp_units::floor<To>(q);
-    representation_values<Rep>::one();
+    requires detail::MovableByOne<Rep>;
   } && std::constructible_from<std::int64_t, Rep>
 {
   const auto res_low = mp_units::floor<To>(q);
@@ -1045,7 +1050,7 @@ template<Unit auto To, auto R, auto PO, typename Rep>
   const quantity_point<R, PO, Rep>& qp)
   requires UnitOf<MP_UNITS_NTTP_HACK(decltype(To)), get_quantity_spec(R)> && requires {
     mp_units::floor<To>(qp);
-    representation_values<Rep>::one();
+    requires detail::MovableByOne<Rep>;
   } && std::constructible_from<std::int64_t, Rep>
 {
   const auto res_low = mp_units::floor<To>(qp);

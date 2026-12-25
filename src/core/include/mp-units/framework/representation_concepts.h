@@ -130,8 +130,13 @@ concept RegularAddable = Addable<T>
 #endif
   ;
 
+// A type that states its range in its type (see `representation_range_traits`) may have no quotient when
+// the divisor can be zero, so it is asked for the product only.
 template<typename T>
-concept BaseScalar = RegularAddable<T> && ScalableWith<T, T>;
+concept MultipliableRange = RangeInType<T> && requires(const T value) { value * value; };
+
+template<typename T>
+concept BaseScalar = RegularAddable<T> && (MultipliableRange<T> || ScalableWith<T, T>);
 
 }  // namespace detail
 

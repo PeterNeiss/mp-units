@@ -125,6 +125,17 @@ template<Quantity auto Q>
   }
 }
 
+// The compile-time quantity `Off` as an operand of a value of type `Rep`
+template<Quantity auto Off, typename Rep>
+[[nodiscard]] consteval Quantity auto constant_operand()
+{
+  constexpr auto value = Off.numerical_value_in(Off.unit);
+  if constexpr (RangeInType<Rep> && std::integral<MP_UNITS_NONCONST_TYPE(value)>)
+    return quantity{representation_range_traits<Rep>::template constant<std::intmax_t{value}>, Off.reference};
+  else
+    return Off;
+}
+
 // `true` if `Anc` is `PO` or an origin that `PO` is defined relative to, directly or through others
 template<typename Anc, PointOrigin PO>
 [[nodiscard]] consteval bool is_origin_or_ancestor_of(PO)
@@ -1158,14 +1169,17 @@ template<Quantity V, typename Policy>
 }
 
 // The offset from PO's frame to the frame of its bounds owner, in the representation of Q. A
-// floating-point representation keeps the offset's unit. Any other one is converted to Q's unit too, so
+// floating-point representation keeps the offset's unit, and one that states its range in its type takes
+// the offset as a constant. Any other one is converted to Q's unit too, so
 // the translated value stays in Q's quantity type, which bounds_exact_in requires to be exact.
 // Only valid when !HasQuantityBounds<PO> && any_ancestor_has_bounds(PO) is true.
 template<detail::PointOrigin auto PO, Quantity Q>
 [[nodiscard]] constexpr Quantity auto bounds_offset_in()
 {
   constexpr auto off = bounds_offset(PO);
-  if constexpr (treat_as_floating_point<typename Q::rep>)
+  if constexpr (RangeInType<typename Q::rep>)
+    return detail::constant_operand<off, typename Q::rep>();
+  else if constexpr (treat_as_floating_point<typename Q::rep>)
     return value_cast<typename Q::rep>(off);
   else
     return value_cast<Q::unit, typename Q::rep>(off);
@@ -1197,7 +1211,16 @@ template<detail::PointOrigin auto PO, Quantity Q>
     return true;
   else if constexpr (!requires { PO - bounds_po_for(PO); })
     return false;
-  else if constexpr (!requires { value_cast<Q::unit, typename Q::rep>(bounds_offset(PO)); })
+  else if constexpr (RangeInType<typename Q::rep>) {
+    // An adjusted value would come back from the owner's frame in a type that Q may not hold.
+    constexpr auto bpo = bounds_po_for(PO);
+    if constexpr (!requires(const Q& q) { q + bounds_offset_in<PO, Q>(); })
+      return false;
+    else {
+      using translated = decltype(std::declval<const Q&>() + bounds_offset_in<PO, Q>());
+      return CheckingPolicyFor<decltype(bpo._bounds_), translated> && policy_bounds_exact_in<translated>(bpo._bounds_);
+    }
+  } else if constexpr (!requires { value_cast<Q::unit, typename Q::rep>(bounds_offset(PO)); })
     return false;
   else if constexpr (!treat_as_floating_point<typename Q::rep> && !offset_fits_in<Q, bounds_offset(PO)>())
     return false;
@@ -1234,10 +1257,14 @@ constexpr quantity<R, Rep> enforce_bounds(const quantity<R, Rep>& q)
     // neighboring value in a floating-point representation.
     const auto in_owner_frame = q + typed_off;
     const auto result = apply_bounds_policy(bpo._bounds_, in_owner_frame);
-    if (result == in_owner_frame) return q;
-    // The offset is a quantity of the origins, so the translated value was widened to it from a
-    // child quantity of the point. Translated back, it is the point's own quantity again.
-    return quantity<R, Rep>{result - typed_off};
+    if constexpr (RangeInType<Rep>)
+      return q;  // the policy is a checking one (see bounds_exact_in)
+    else {
+      if (result == in_owner_frame) return q;
+      // The offset is a quantity of the origins, so the translated value was widened to it from a
+      // child quantity of the point. Translated back, it is the point's own quantity again.
+      return quantity<R, Rep>{result - typed_off};
+    }
   } else {
     // No bounds anywhere in the chain — return q unchanged.  The explicit `else` is
     // important: MSVC Debug doesn't dead-code-eliminate after the always-returning
@@ -1419,22 +1446,35 @@ concept OriginRelatedTo = detail::PointOrigin<PO> && SameAbsoluteOriginAsPoint<P
 // The offset between the origins `From` and `To` can be added to a quantity of type `Q`, and the type of the
 // sum holds it. The offset is converted to the unit of the sum at run time, so an offset that doesn't fit
 // there would be wrong for every value of `Q`, while an overflow of the value itself stays the caller's.
+// The offset of the origin `From` from the origin `To` as an operand of a value of type `Rep`. For a type
+// that states its range in its type, the offset is a constant of that family of types, as an integer of the
+// type the origin is stored in could have any value.
+template<auto From, auto To, typename Rep>
+[[nodiscard]] consteval Quantity auto offset_operand()
+{
+  constexpr Quantity auto offset = From - To;
+  return detail::constant_operand<offset, Rep>();
+}
+
 template<typename Q, auto From, auto To>
 consteval auto offset_fits_message()
 {
   return explain_text<
     "the offset of origin '{}' from '{}', expressed in '{}', overflows the '{}' representation "
-    "type">(pretty_name(From), pretty_name(To), pretty_name(decltype(std::declval<const Q&>() + (From - To))::unit),
-            type_pretty_name<typename decltype(std::declval<const Q&>() + (From - To))::rep>());
+    "type">(
+    pretty_name(From), pretty_name(To),
+    pretty_name(decltype(std::declval<const Q&>() + offset_operand<From, To, typename Q::rep>())::unit),
+    type_pretty_name<typename decltype(std::declval<const Q&>() + offset_operand<From, To, typename Q::rep>())::rep>());
 }
 
 template<typename Q, auto From, auto To>
 concept OffsetFits MP_UNITS_EXPLAIN(offset_fits_message) =
-  offset_fits_in<decltype(std::declval<const Q&>() + (From - To)), From - To>();
+  offset_fits_in<decltype(std::declval<const Q&>() + offset_operand<From, To, typename Q::rep>()), From - To>();
 
 template<typename Q, auto From, auto To>
-concept OriginOffsetAddableTo =
-  requires { From - To; } && requires(const Q& q) { q + (From - To); } && OffsetFits<Q, From, To>;
+concept OriginOffsetAddableTo = requires { From - To; } && requires(const Q& q) {
+  q + offset_operand<From, To, typename Q::rep>();
+} && OffsetFits<Q, From, To>;
 
 // The origin that `qp - po` subtracts the point origin of `qp` from: `po` itself, or the absolute origin of
 // `qp` when `po` is an absolute origin
@@ -1539,6 +1579,8 @@ template<auto From, auto To, auto ToU, typename Rep>
   constexpr auto value = offset.numerical_value_in(offset.unit);
   if constexpr (treat_as_floating_point<Rep> || !std::integral<decltype(value)>)
     return offset;
+  else if constexpr (RangeInType<Rep>)
+    return detail::constant_operand<offset, Rep>();
   else if constexpr (value == 0 || !std::in_range<std::intmax_t>(value) ||
                      std::cmp_equal(value, std::numeric_limits<std::intmax_t>::min()))
     return offset;
@@ -1644,8 +1686,10 @@ struct quantity_point_iface {
   {
     if constexpr (PO1 == QP2::point_origin)
       return lhs.quantity_ref_from(PO1) - rhs.quantity_ref_from(QP2::point_origin);
-    else
-      return lhs.quantity_ref_from(PO1) - rhs.quantity_ref_from(QP2::point_origin) + (PO1 - QP2::point_origin);
+    else {
+      const auto delta = lhs.quantity_ref_from(PO1) - rhs.quantity_ref_from(QP2::point_origin);
+      return delta + offset_operand<PO1, QP2::point_origin, typename decltype(delta)::rep>();
+    }
   }
 
   // operator- (qp - po)
@@ -1660,11 +1704,12 @@ struct quantity_point_iface {
       if constexpr (PO1 == quantity_point<R1, PO1, Rep1>::absolute_point_origin)
         return qp.quantity_ref_from(PO1);
       else
-        return qp.quantity_ref_from(PO1) + (PO1 - quantity_point<R1, PO1, Rep1>::absolute_point_origin);
+        return qp.quantity_ref_from(PO1) +
+               offset_operand<PO1, quantity_point<R1, PO1, Rep1>::absolute_point_origin, Rep1>();
     } else
       // add the displacement as `PO1 - po` gives it, not as `po` is stored, so that `qp - po` is `qp` minus the
       // point at zero from `po`: `0 deg_F - ice_point` is `-160 (1/9 K)`, not a value in `(1/9000 K)`
-      return qp.quantity_ref_from(PO1) + (PO1 - po);
+      return qp.quantity_ref_from(PO1) + offset_operand<PO1, PO2{}, Rep1>();
   }
 
   // operator- (po - qp)
