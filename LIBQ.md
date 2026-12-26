@@ -25,6 +25,19 @@ mp_units::quantity<m, q::id<"[0..1000]">>   small = trip;  // doesn't compile
 mp-units keeps the units and the kinds of quantities apart. libq keeps the values exact: no
 result overflows or is rounded, and a value that might not fit doesn't compile.
 
+Angles have a header of their own, `<mp-units/integrations/libq_math.h>`. An angle in degrees or turns is
+reduced exactly, before π is used, and each result is rounded once:
+
+```cpp
+using sine    = q::id<"[-1..1] 1/1000 round_half_away">;
+using bearing = mp_units::quantity<deg, q::id<"[-180..180] 1/100 round_half_away">>;
+
+mp_units::quantity angle = q::id<"[0..360]">{30} * deg;
+si::sin<sine>(angle)                                                  // exactly 0.5
+value_cast<rad, q::id<"[0..7] 1/1000 round_half_away">>(angle)        // 0.524 rad
+si::atan2<bearing>(rise, run)                                         // 36.87° for 300 m and 0.4 km
+```
+
 ## What stood in the way
 
 mp-units already lets a number scale itself in a change of unit, with an
@@ -50,6 +63,9 @@ Every other type takes the same path as before. The change is in the headers of
   integer arithmetic: all 500 001 values of `[0..500] 1/1000` from km to m and back, 143 000
   pairs in km and m under `+`, `-`, `*`, `/` and the comparisons, and 36.6 °C as 309.75 K and
   97.88 °F.
+- **Angles.** [`libq_math_test.cpp`](test/runtime/libq_math_test.cpp) compares sines, cosines and
+  tangents of degrees, turns and radians, their inverse functions, and conversions between degrees and
+  radians with `long double`, to nine decimals. Sines and cosines that are 1/2 come out exactly.
 - **No regression.** The tests of mp-units pass with GCC 16 in C++26 mode with contracts. The example
   `glide_computer` doesn't build in that mode, here as in the original, over a warning of GCC 16.
   [`range_in_type_test.cpp`](test/static/range_in_type_test.cpp) tests the new rules without libq.
@@ -62,10 +78,11 @@ Every other type takes the same path as before. The change is in the headers of
 
 - A division needs a divisor whose range leaves out 0. libq returns a `std::expected`
   otherwise, which is no representation.
-- An irrational factor, as from degrees to radians, doesn't compile.
+- An irrational factor has no exact result, so `angle.in(rad)` of an angle in degrees doesn't
+  compile. `value_cast` with a number type rounds once.
 - A factor whose numerator or denominator exceeds 64 bits doesn't compile.
-- `floor`, `ceil`, `round`, `abs` and `pow` of mp-units don't take these numbers. The functions
-  of `q::math` apply to the number itself.
+- `sqrt`, `pow` and the other functions of mp-units don't take these numbers, but for `floor`, `ceil`,
+  `round` and `abs`, which `libq_math.h` provides. The functions of `q::math` apply to the number itself.
 - An `int` quantity converts to a libq number in the same unit only, and only as a constant.
 
 ## Build and test

@@ -10,7 +10,8 @@ This page documents the version history and changes for the **mp-units** library
 
 - feat: `representation_range_traits` lets a representation type state its range in its type,
   which a change of unit, a sum, and an origin offset then follow
-- feat: `<mp-units/integrations/libq.h>` makes the numbers of libq representation types
+- feat: `<mp-units/integrations/libq.h>` makes the numbers of libq representation types, and
+  `libq_math.h` adds functions of an angle and conversions across a factor of π
 - fix: `cartesian_vector` and `cartesian_tensor` apply format specs to each element,
   including `N[...]` when formatting a quantity
 - fix: text output of quantities and unit symbols doesn't warn under MSVC's C4365
