@@ -87,7 +87,7 @@ Every other type takes the same path as before. The change is in the headers of
 
 ## Build and test
 
-It needs GCC 16 and an installed libq (tested with 0.18.0):
+It needs GCC 16 and an installed libq (tested with 0.19.0):
 
 ```sh
 cmake -S libq -B libq/build -DCMAKE_CXX_COMPILER=g++-16 -DCMAKE_INSTALL_PREFIX=$PWD/prefix
